@@ -3,7 +3,8 @@
 **Plate Coach** is a single-purpose LLM agent: give it a photo of a meal and it identifies
 the dish, looks up its nutrition, computes a 0–100 **Healthy Score**, and suggests small
 improvements — each one re-scored by code, never guessed by the LLM. It also answers
-nutrition questions and "what if" questions about the meal, and refuses everything else.
+nutrition questions and "what if" questions about the meal — looking up on the web any food
+its nutrition database lacks — and refuses everything else.
 
 Built with **LangGraph** (workflow), **OpenRouter** (LLM provider, free and paid models)
 and **LangSmith** (tracing), packaged as an interactive **CLI** and a standalone
@@ -29,7 +30,8 @@ The project has two parts (`docs/Smart_Plate_Coach_AI_Spec.pdf`):
 1. Download `agent.exe` from the [latest release](https://github.com/BrachaBa/smart-plate-coach/releases/latest).
 2. In the same folder, create a file named `.env` (copy [`.env.example`](.env.example)) and set
    `OPENROUTER_API_KEY` — get a key at <https://openrouter.ai/keys>. Optionally set
-   `LANGSMITH_API_KEY` for tracing.
+   `LANGSMITH_API_KEY` for tracing, and `TAVILY_API_KEY` for Tavily web search
+   (without it the web search uses Wikipedia, which needs no key).
 3. Run `agent.exe` from a terminal (or double-click it).
 
 ### Option 2 — from source
@@ -112,14 +114,23 @@ flowchart LR
         C --> D[scoring<br/>Code-Exec Healthy Score]
         D --> E[improvement_planner<br/>LLM proposes changes,<br/>code re-scores them]
         E --> F[goal_adjuster<br/>LLM rewords for the goal]
-        F --> G{evaluator}
+        F --> K[suggestion_critic<br/>LLM reviews the suggestions<br/>against the numbers]
+        K --> G{evaluator<br/>rules + critic findings}
         G -- problems, 1 retry --> E
         G -- ok --> H[propose_save] --> I[hitl_gate<br/>interrupt → Y/N] --> X2([END])
     end
-    subgraph question["Question / what-if graphs"]
+    subgraph question["Question graph"]
         Q[scope_guard<br/>injection block + LLM scope check] -- out of scope --> R([END: refusal])
-        Q -- in scope --> S[nutrition_qa<br/>RAG answer] --> T([END])
-        Q -- in scope --> U[simulation_handler<br/>LLM parses, code computes] --> T
+        Q -- in scope --> S1[nutrition_retrieval<br/>RAG: database scan + LLM food names]
+        S1 -- food not in database --> W[web_search<br/>Tavily / Wikipedia,<br/>LLM reads, code validates]
+        S1 -- all known --> S[nutrition_qa<br/>grounded answer]
+        W --> S --> T([END])
+    end
+    subgraph whatif["What-if graph"]
+        Q2[scope_guard] -- in scope --> U[simulation_handler<br/>LLM parses the change]
+        U -- added food not in database --> W2[web_search]
+        U -- known --> V[simulation_compute<br/>Code-Exec delta]
+        W2 --> V --> T2([END])
     end
 ```
 
@@ -130,9 +141,10 @@ flowchart LR
 | OpenRouter | `agent/llm.py` — `ChatOpenAI` on OpenRouter's API; free + paid models; automatic fallback between free models on a 429 |
 | **GuardRails** | `scope_guard` (deterministic prompt-injection block, then LLM scope check); `agent/guardrails.py` rewrites prescriptive phrasing ("you must" → "you may want to") and adds the disclaimer |
 | **Gates** | `input_gate` stops on a low-confidence photo; `scope_guard` routes refusals to END |
-| **Evaluator** | `evaluator` checks the output (≥2 suggestions, at least one scored, no prescriptive language, no LLM-invented numbers) and sends its notes back to the planner for one retry |
+| **Evaluator** | Two layers. `suggestion_critic` is an LLM reviewer: it checks every suggestion against the code-computed numbers and the user's goal (e.g. "presented as an improvement, but its projected score is lower"). `evaluator` adds rule checks (≥2 suggestions, at least one scored, no prescriptive language, no LLM-invented numbers), sends all findings back to the planner for one retry, and drops a suggestion the reviewer still flags after it, while two good ones remain |
 | **HITL** | `hitl_gate` calls LangGraph `interrupt()` before *any* file write (meal history, conversation export); the CLI asks `[Y/N]` and resumes with `Command(resume=…)` |
-| **RAG** | `agent/data/nutrition_facts.json` (105 foods, all 90 vision classes): retrieved by name for the meal and by text match for questions; the LLM answers only from the retrieved records |
+| **RAG** | `agent/data/nutrition_facts.json` (105 foods, all 90 vision classes): retrieved by name for the meal; for questions, `nutrition_retrieval` combines a text scan for every name and alias with an LLM that names the foods asked about (so a Hebrew question finds its English record). The LLM answers only from the retrieved records |
+| **Web-Search** | `web_search` node + `agent/tools.py`: a food missing from the database (in a question, or added in a what-if) is searched on the web — [Tavily](https://tavily.com) when `TAVILY_API_KEY` is set, otherwise Wikipedia's API (its "Nutritional value per 100 g" tables). The LLM reads the per-100 g values off one result; **code then accepts them only if every number appears in that source**, the macros are physically possible, and kJ→kcal is converted in code. Results with prompt-injection text are dropped before the LLM sees them. The answer names the source URL; a food that fails any step is reported as not found |
 | **Code-Exec** | `agent/tools.py` — Healthy Score, what-if deltas and projected scores are computed in Python; the LLM only decides *what* changes |
 | LangSmith | Automatic tracing of every graph run and LLM call when `LANGSMITH_API_KEY` is set (`status` shows it) |
 | Streaming | `stream_mode="tasks"` prints `[INFO] Entering Node: …` as each node starts |
@@ -210,7 +222,9 @@ python -m pytest tests -q
 The offline suite (`tests/test_agent_offline.py`) runs every graph with a fake LLM — no key,
 no network: strict nutrition lookup, all 90 classes covered, the HITL pause and decline,
 scope refusals, the prompt-injection block, grounded and guardrailed answers, code-computed
-what-ifs, and theoretical cost for free models.
+what-ifs, theoretical cost for free models, the web search (values not in the source are
+rejected, kJ converted in code, backend fallback, poisoned results dropped, web foods in a
+what-if) and the LLM reviewer (its findings trigger one retry; an unreadable review is skipped).
 
 ## Building `agent.exe`
 
@@ -229,8 +243,10 @@ made `onnxruntime` crash on import.
 agent/
   cli.py              Interactive CLI (python -m agent.cli) -- streaming, HITL prompt, cost, errors
   graph.py            The LangGraph workflows (analysis, question, what-if, history, export)
-  nodes.py            Graph nodes: scope guard, vision, gate, RAG, planner, goal adjuster, evaluator, HITL
-  tools.py            RAG lookup + Code-Exec scoring / what-if deltas + approved file writes
+  nodes.py            Graph nodes: scope guard, vision, gate, RAG retrieval, web search, planner,
+                      goal adjuster, LLM reviewer, evaluator, HITL
+  tools.py            RAG lookup, Web-Search (Tavily / Wikipedia + validation),
+                      Code-Exec scoring / what-if deltas, approved file writes
   guardrails.py       Prompt-injection block, prescriptive-language rewrite, disclaimer
   llm.py              OpenRouter client, call_llm (per-node usage log, free-model fallback)
   pricing.py          Per-model prices from OpenRouter, per-step and theoretical cost
@@ -260,6 +276,11 @@ requirements.txt      Agent runtime   |   requirements-vision.txt  Part A traini
   portion size; every photo is treated as a medium portion.
 - Nutrition values are typical per-100 g figures for each dish, not a measurement of the
   user's plate.
+- Web-sourced values are approximate, and the web search is used only for questions and
+  what-ifs, not for the planner's suggestions (an unknown replacement there gets no projected
+  score rather than a slower analysis). Without `TAVILY_API_KEY`, coverage is limited to
+  foods whose Wikipedia article gives per-100 g figures; a network filter that blocks a page
+  makes that food "not found".
 - Free OpenRouter models are frequently rate-limited upstream; the agent falls back to the
   next free model (`FREE_FALLBACK_MODELS`), and a paid model can be chosen with `model`.
 

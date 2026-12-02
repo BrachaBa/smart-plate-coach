@@ -33,7 +33,10 @@ EXPECTED_SHAPE = {
     ),
     "question": (
         "Answer the user's nutrition question: \"{query}\". Expected output: a direct 2-5 "
-        "sentence answer grounded in the reference records."
+        "sentence answer grounded in the reference records. A food missing from the database "
+        "may be answered from web records (given with their source URL); the answer should "
+        "then say the figure comes from the web. A food the web search did not find should "
+        "be reported as not found, not guessed."
     ),
     "whatif": (
         "What-if simulation on a meal of {food}. User asked: \"{query}\". Expected output, by "

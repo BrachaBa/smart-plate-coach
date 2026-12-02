@@ -4,12 +4,18 @@ Five compiled graphs share the node module (agent.nodes):
 
 - build_analysis_graph(): the main photo flow
       vision_intake -> input_gate -(gate)-> nutrition_analysis -> scoring
-      -> improvement_planner -> goal_adjuster -> evaluator -(retry once)-> improvement_planner
-                                                          -(ok)-> propose_save -> hitl_gate
+      -> improvement_planner -> goal_adjuster -> suggestion_critic (LLM reviewer)
+      -> evaluator -(retry once)-> improvement_planner
+                   -(ok)-> propose_save -> hitl_gate
   input_gate stops at END on a low-confidence photo; hitl_gate interrupts for [Y/N]
   before saving the meal to the local history file.
-- build_question_graph(): scope_guard -(in scope)-> nutrition_qa   (RAG Q&A)
-- build_simulation_graph(): scope_guard -(in scope)-> simulation_handler   (what-if)
+- build_question_graph(): RAG Q&A, with a web search for foods the database lacks
+      scope_guard -(in scope)-> nutrition_retrieval -(unknown food)-> web_search -> nutrition_qa
+                                                    -(all known)-> nutrition_qa
+- build_simulation_graph(): what-if
+      scope_guard -(in scope)-> simulation_handler -(unknown added food)-> web_search -> simulation_compute
+                                                   -(known)-> simulation_compute
+                                                   -(unparseable / not in meal)-> END
 - build_history_graph(): history_analyzer   (trend over up to 20 photos)
 - build_export_graph(): hitl_gate   (export the conversation summary, after [Y/N])
 
@@ -29,10 +35,14 @@ from agent.nodes import (
     input_gate_node,
     nutrition_analysis_node,
     nutrition_qa_node,
+    nutrition_retrieval_node,
     scope_guard_node,
     scoring_node,
+    simulation_compute_node,
     simulation_handler_node,
+    suggestion_critic_node,
     vision_intake_node,
+    web_search_node,
 )
 from agent.state import PlateCoachState
 from agent.tools import HISTORY_PATH
@@ -89,6 +99,7 @@ def build_analysis_graph(checkpointer=None):
     graph.add_node("scoring", scoring_node)
     graph.add_node("improvement_planner", improvement_planner_node)
     graph.add_node("goal_adjuster", goal_adjuster_node)
+    graph.add_node("suggestion_critic", suggestion_critic_node)
     graph.add_node("evaluator", evaluator_node)
     graph.add_node("propose_save", propose_save_node)
     graph.add_node("hitl_gate", hitl_gate_node)
@@ -99,7 +110,8 @@ def build_analysis_graph(checkpointer=None):
     graph.add_edge("nutrition_analysis", "scoring")
     graph.add_edge("scoring", "improvement_planner")
     graph.add_edge("improvement_planner", "goal_adjuster")
-    graph.add_edge("goal_adjuster", "evaluator")
+    graph.add_edge("goal_adjuster", "suggestion_critic")
+    graph.add_edge("suggestion_critic", "evaluator")
     graph.add_conditional_edges(
         "evaluator",
         _route_evaluator,
@@ -111,27 +123,55 @@ def build_analysis_graph(checkpointer=None):
     return graph.compile(checkpointer=checkpointer or InMemorySaver())
 
 
+def _route_retrieval(state: PlateCoachState) -> str:
+    return "web_search" if state.get("web_search_targets") else "nutrition_qa"
+
+
+def _route_simulation(state: PlateCoachState) -> str:
+    if state.get("error") or not state.get("simulation_change"):
+        return END
+    return "web_search" if state.get("web_search_targets") else "simulation_compute"
+
+
 def build_question_graph():
-    """Free-text nutrition question: scope guard, then the RAG-grounded answer."""
+    """Free-text nutrition question: scope guard, retrieval (database, then the
+    web for foods it lacks), then the grounded answer."""
     graph = StateGraph(PlateCoachState)
     graph.add_node("scope_guard", scope_guard_node)
+    graph.add_node("nutrition_retrieval", nutrition_retrieval_node)
+    graph.add_node("web_search", web_search_node)
     graph.add_node("nutrition_qa", nutrition_qa_node)
     graph.add_edge(START, "scope_guard")
-    graph.add_conditional_edges("scope_guard", _route_scope("nutrition_qa"), {"nutrition_qa": "nutrition_qa", END: END})
+    graph.add_conditional_edges(
+        "scope_guard", _route_scope("nutrition_retrieval"), {"nutrition_retrieval": "nutrition_retrieval", END: END}
+    )
+    graph.add_conditional_edges(
+        "nutrition_retrieval", _route_retrieval, {"web_search": "web_search", "nutrition_qa": "nutrition_qa"}
+    )
+    graph.add_edge("web_search", "nutrition_qa")
     graph.add_edge("nutrition_qa", END)
     return graph.compile()
 
 
 def build_simulation_graph():
-    """What-if question against the last analyzed meal: scope guard, then simulation."""
+    """What-if question against the last analyzed meal: scope guard, parse,
+    web search for an added food the database lacks, then Code-Exec numbers."""
     graph = StateGraph(PlateCoachState)
     graph.add_node("scope_guard", scope_guard_node)
     graph.add_node("simulation_handler", simulation_handler_node)
+    graph.add_node("web_search", web_search_node)
+    graph.add_node("simulation_compute", simulation_compute_node)
     graph.add_edge(START, "scope_guard")
     graph.add_conditional_edges(
         "scope_guard", _route_scope("simulation_handler"), {"simulation_handler": "simulation_handler", END: END}
     )
-    graph.add_edge("simulation_handler", END)
+    graph.add_conditional_edges(
+        "simulation_handler",
+        _route_simulation,
+        {"web_search": "web_search", "simulation_compute": "simulation_compute", END: END},
+    )
+    graph.add_edge("web_search", "simulation_compute")
+    graph.add_edge("simulation_compute", END)
     return graph.compile()
 
 

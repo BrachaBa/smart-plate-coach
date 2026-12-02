@@ -1,4 +1,4 @@
-"""RAG (nutrition-facts lookup) and Code-Exec (deterministic scoring/delta) tools.
+"""RAG (nutrition-facts lookup), Web-Search, and Code-Exec (deterministic scoring/delta) tools.
 
 These are the only place numbers get computed in the agent. The LLM decides *which*
 food was seen or *which* change to simulate; it never computes a score, calorie count,
@@ -8,6 +8,8 @@ number calls into this module instead.
 """
 
 import json
+import os
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -78,14 +80,17 @@ def load_nutrition_db(path: Path = NUTRITION_DB_PATH) -> dict:
     return db
 
 
-def find_food(name: str) -> dict | None:
+def find_food(name: str, extra: dict | None = None) -> dict | None:
     """Exact lookup on the normalized name, also trying the singular form.
 
     Deliberately no substring matching: "apple_pie" used to match "apple" (the
     fruit) and silently score a pie as fruit. A food that is not in the table is
     reported as unmatched instead of being matched to something it merely contains.
+
+    extra: web-retrieved records for this run ({normalized name: record}, see
+    web_records_index). The database wins over them on a shared name.
     """
-    db = load_nutrition_db()
+    db = {**(extra or {}), **load_nutrition_db()}
     key = normalize_food_name(name)
     if key in db:
         return db[key]
@@ -96,7 +101,7 @@ def find_food(name: str) -> dict | None:
     return None
 
 
-def lookup_nutrition(food_names: list) -> dict:
+def lookup_nutrition(food_names: list, extra: dict | None = None) -> dict:
     """Resolve a list of food names to nutrition records (the RAG retrieval step).
 
     Returns {"matched": [{"query": str, **record}], "unmatched": [str, ...]}.
@@ -107,7 +112,7 @@ def lookup_nutrition(food_names: list) -> dict:
     unmatched = []
 
     for query in food_names:
-        record = find_food(query)
+        record = find_food(query, extra)
         if record is not None:
             matched.append({"query": query, "is_default": False, **record})
         else:
@@ -201,7 +206,7 @@ def _profile_summary(profile: dict, score_result: dict) -> dict:
     }
 
 
-def compute_delta(meal_records: list, change: dict, portion_size: str = "medium") -> dict:
+def compute_delta(meal_records: list, change: dict, portion_size: str = "medium", extra: dict | None = None) -> dict:
     """Recompute the Healthy Score after a hypothetical "what if" change.
 
     meal_records: the list of matched nutrition records for the *current* meal
@@ -229,9 +234,12 @@ def compute_delta(meal_records: list, change: dict, portion_size: str = "medium"
     if action in ("remove", "swap") and food:
         after_records = [r for r in after_records if not same_food(food, r)]
     used_default = False
+    web_source = None
     if action in ("add", "swap") and replacement:
-        added = lookup_nutrition([replacement])["matched"][0]
+        added = lookup_nutrition([replacement], extra)["matched"][0]
         used_default = added["is_default"]
+        if added.get("source") == "web":
+            web_source = added.get("source_url")
         after_records.append(added)
 
     # A change that leaves no food on the plate (removing the only dish, or
@@ -251,18 +259,19 @@ def compute_delta(meal_records: list, change: dict, portion_size: str = "medium"
         "after": after_summary,
         "delta": delta,
         "used_default": used_default,
+        "web_source": web_source,  # the added food's values came from this web page
         "empty_plate": empty_plate,
     }
 
 
-def same_food(name: str, record: dict) -> bool:
+def same_food(name: str, record: dict, extra: dict | None = None) -> bool:
     """Does `name` refer to the food in `record`?
 
     Resolved through the database (aliases and plurals included), so "fries"
     and "hot dogs" match the meal's french_fries / hot_dog records; falls back
     to comparing normalized names for a food that is not in the database.
     """
-    found = find_food(name)
+    found = find_food(name, extra)
     if found is not None and not record.get("is_default"):
         return found["name"] == record.get("name")
     key = normalize_food_name(name)
@@ -292,6 +301,218 @@ def find_foods_in_text(text: str) -> list:
         if name not in found:
             found.append(name)
     return found
+
+
+# ------------------------------------------------------------------ Web-Search
+#
+# Used when a food is not in the nutrition database: search the web, have the
+# LLM read the per-100 g values off the results (agent.nodes.web_search_node),
+# and accept them only if validate_web_nutrition() finds every number in the
+# source text. Backends, the first one that returns results wins:
+#   1. Tavily (https://tavily.com), a search API built for agents -- used when
+#      TAVILY_API_KEY is set;
+#   2. Wikipedia's search API (no key needed) -- food articles carry a
+#      "Nutritional value per 100 g" table, read from the article's wikitext.
+
+WEB_TIMEOUT_S = 15
+WEB_USER_AGENT = "PlateCoach/1.1 (educational nutrition agent; https://github.com/BrachaBa/smart-plate-coach)"
+MAX_SOURCE_CHARS = 2500
+
+# A web food's veg_score, serving size and drink flag come from its category,
+# which the LLM classifies -- the numbers themselves are fixed here, in code.
+WEB_CATEGORY_DEFAULTS = {
+    "vegetable": {"veg_score": 0.9, "serving_g": 150},
+    "fruit": {"veg_score": 0.6, "serving_g": 150},
+    "legume": {"veg_score": 0.5, "serving_g": 150},
+    "grain": {"veg_score": 0.1, "serving_g": 150},
+    "protein": {"veg_score": 0.0, "serving_g": 150},
+    "dairy": {"veg_score": 0.0, "serving_g": 150},
+    "dish": {"veg_score": 0.3, "serving_g": 300},
+    "snack": {"veg_score": 0.0, "serving_g": 50},
+    "sweet": {"veg_score": 0.0, "serving_g": 80},
+    "drink": {"veg_score": 0.0, "serving_g": 250, "is_drink": True},
+    "other": {"veg_score": 0.1, "serving_g": 150},
+}
+
+# {{Nutritional value | ... }} or {{nutritionalvalue|...}}, one level of nested templates allowed.
+_NUTRITION_TEMPLATE_RE = re.compile(r"\{\{\s*nutritional\s*value(?:[^{}]|\{\{[^{}]*\}\})*\}\}", re.IGNORECASE)
+# A prose paragraph with per-100 g figures ("a 100-gram reference amount provides 166 calories").
+_PER_100G_RE = re.compile(r"100[- ]?(?:g\b|gram)", re.IGNORECASE)
+_ENERGY_WORD_RE = re.compile(r"calori|kcal|kJ", re.IGNORECASE)
+_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+def _web_client():
+    # Imported here so the database-only paths never build an HTTP client; the
+    # same OS-trust-store client the LLM calls use (see agent.llm).
+    from agent.llm import _build_http_client
+
+    return _build_http_client()
+
+
+def _search_tavily(food: str, max_results: int) -> list:
+    key = os.getenv("TAVILY_API_KEY", "").strip()
+    if not key:
+        return []
+    with _web_client() as client:
+        response = client.post(
+            "https://api.tavily.com/search",
+            json={"query": f"{food} nutrition facts per 100 g", "max_results": max_results, "search_depth": "basic"},
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=WEB_TIMEOUT_S,
+        )
+        response.raise_for_status()
+    return [
+        {"title": r.get("title", ""), "url": r.get("url", ""), "content": (r.get("content") or "")[:MAX_SOURCE_CHARS]}
+        for r in response.json().get("results", [])
+        if r.get("content")
+    ]
+
+
+def _search_wikipedia(food: str, max_results: int) -> list:
+    api = "https://en.wikipedia.org/w/api.php"
+    headers = {"User-Agent": WEB_USER_AGENT}
+    results = []
+    with _web_client() as client:
+        hits = client.get(
+            api,
+            params={"action": "query", "list": "search", "srsearch": food, "format": "json", "srlimit": max_results},
+            headers=headers,
+            timeout=WEB_TIMEOUT_S,
+        )
+        hits.raise_for_status()
+        for hit in hits.json().get("query", {}).get("search", [])[:max_results]:
+            title = hit["title"]
+            page = client.get(
+                api,
+                params={"action": "parse", "page": title, "prop": "wikitext", "format": "json", "redirects": 1},
+                headers=headers,
+                timeout=WEB_TIMEOUT_S,
+            )
+            if page.status_code != 200:
+                continue  # one unreachable article (e.g. blocked by a network filter) is not the end of the search
+            wikitext = (page.json().get("parse", {}).get("wikitext") or {}).get("*", "")
+            content = _wikipedia_nutrition_text(wikitext)
+            if not content:
+                continue  # an article with no per-100 g figures has no numbers to give
+            results.append({
+                "title": title,
+                "url": "https://en.wikipedia.org/wiki/" + title.replace(" ", "_"),
+                "content": content[:MAX_SOURCE_CHARS],
+            })
+    return results
+
+
+def _wikipedia_nutrition_text(wikitext: str) -> str:
+    """The article's nutrition table, else its first paragraph that gives per-100 g energy."""
+    table = _NUTRITION_TEMPLATE_RE.search(wikitext)
+    if table:
+        return table.group(0)
+    for paragraph in wikitext.split("\n\n"):
+        if _PER_100G_RE.search(paragraph) and _ENERGY_WORD_RE.search(paragraph):
+            return paragraph.strip()
+    return ""
+
+
+WEB_BACKENDS = (("tavily", _search_tavily), ("wikipedia", _search_wikipedia))
+
+
+def web_search(food: str, max_results: int = 3) -> dict:
+    """Search the web for the nutrition facts of `food`. Never raises: a backend that fails is recorded
+    in "errors" and the next one is tried.
+
+    Returns {"backend": str | None, "results": [{"title", "url", "content"}], "errors": [str]}.
+    """
+    errors = []
+    for name, backend in WEB_BACKENDS:
+        try:
+            results = backend(food, max_results)
+        except Exception as exc:  # offline, blocked, bad key, changed API: try the next one
+            errors.append(f"{name}: {type(exc).__name__}")
+            continue
+        if results:
+            return {"backend": name, "results": results, "errors": errors}
+    return {"backend": None, "results": [], "errors": errors}
+
+
+def _numbers_in(text: str) -> list:
+    return [float(n.replace(",", ".")) for n in _NUMBER_RE.findall(text or "")]
+
+
+def validate_web_nutrition(extracted: dict, source_text: str) -> tuple[dict | None, str]:
+    """Code-side check of the LLM's reading of a web page (a data-reliability guardrail).
+
+    Every value must appear in the source text -- a number the LLM made up is
+    rejected -- and the per-100 g values must be physically possible. Energy is
+    converted from kJ here, in code, when the source gives only kJ. Saturated
+    fat and sugar may be missing from a source; they are then filled from the
+    neutral default and listed in "estimated_fields".
+
+    Returns (record, "") on success, or (None, reason).
+    """
+    if not isinstance(extracted, dict) or not extracted.get("found"):
+        return None, "no nutrition values in the search results"
+
+    numbers = _numbers_in(source_text)
+    values, unsupported = {}, []
+    for field in ("energy_kcal", "energy_kj", "protein_g", "carbs_g", "fat_g", "saturated_fat_g", "sugar_g"):
+        raw = extracted.get(field)
+        if raw is None or isinstance(raw, bool):
+            values[field] = None
+            continue
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            values[field] = None
+            continue
+        if not any(abs(value - n) <= 0.051 for n in numbers):
+            unsupported.append(field)
+        values[field] = value
+    if unsupported:
+        return None, f"value(s) not found in the source: {', '.join(unsupported)}"
+
+    kcal = values["energy_kcal"]
+    if kcal is None and values["energy_kj"] is not None:
+        kcal = round(values["energy_kj"] / 4.184, 1)
+    record = {"calories_per_100g": kcal, "protein_g": values["protein_g"],
+              "carbs_g": values["carbs_g"], "fat_g": values["fat_g"]}
+    missing = [field for field, value in record.items() if value is None]
+    if missing:
+        return None, f"the source does not give: {', '.join(missing)}"
+
+    estimated = []
+    for field in ("saturated_fat_g", "sugar_g"):
+        if values[field] is None:
+            record[field] = _NEUTRAL_DEFAULT[field]
+            estimated.append(field)
+        else:
+            record[field] = values[field]
+
+    if not 0 <= record["calories_per_100g"] <= 900:
+        return None, "energy per 100 g is out of range"
+    if min(record.values()) < 0 or record["protein_g"] + record["carbs_g"] + record["fat_g"] > 101:
+        return None, "the macros per 100 g are not physically possible"
+    for part, total in (("saturated_fat_g", "fat_g"), ("sugar_g", "carbs_g")):
+        if record[part] > record[total] + 0.1:
+            if part not in estimated:
+                return None, f"{part} exceeds {total}"
+            record[part] = record[total]  # a filled-in default can't exceed the real total
+
+    category = extracted.get("category") if extracted.get("category") in WEB_CATEGORY_DEFAULTS else "other"
+    record.update(WEB_CATEGORY_DEFAULTS[category])
+    record["category"] = category
+    record["estimated_fields"] = estimated
+    return record, ""
+
+
+def web_records_index(web_records: list | None) -> dict:
+    """{normalized name: record} -- the `extra` argument of find_food / lookup_nutrition."""
+    index = {}
+    for record in web_records or []:
+        for key in (record.get("query"), record.get("name")):
+            if key:
+                index[normalize_food_name(key)] = record
+    return index
 
 
 def perform_write(pending_write: dict) -> Path:

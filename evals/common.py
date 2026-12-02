@@ -29,13 +29,15 @@ from agent.tools import compute_delta, lookup_nutrition  # noqa: E402
 
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
 
-# Common tasks: three photo analyses, two nutrition questions, one what-if.
+# Common tasks: three photo analyses, three nutrition questions (one about a food
+# the database lacks, answered through the web search), one what-if.
 TASKS = [
     {"id": "analyze_pizza", "kind": "analysis", "food": "pizza", "goal": "weight_loss"},
     {"id": "analyze_sushi", "kind": "analysis", "food": "sushi", "goal": "muscle_gain"},
     {"id": "analyze_caesar_salad", "kind": "analysis", "food": "caesar_salad", "goal": "balanced"},
     {"id": "qa_protein_compare", "kind": "question", "query": "How much protein is in sushi compared to steak?"},
     {"id": "qa_satfat_fries", "kind": "question", "query": "Are french fries high in saturated fat compared to grilled salmon?"},
+    {"id": "qa_web_quinoa", "kind": "question", "query": "Does quinoa have more protein than brown rice?"},
     {"id": "whatif_pizza_salad", "kind": "whatif", "food": "pizza", "query": "What if I swap the pizza for a greek salad?"},
 ]
 
@@ -84,7 +86,16 @@ def reference_data(task: dict, state: dict) -> dict:
         foods = state.get("retrieved_foods") or []
         records = [{k: v for k, v in r.items() if k not in ("query", "is_default", "aliases")}
                    for r in lookup_nutrition(foods)["matched"] if not r.get("is_default")]
-        return {"nutrition_records_per_100g": records}
+        ref = {"nutrition_records_per_100g": records}
+        # Web-sourced records (validated against their source text by code) are part
+        # of what the agent may legitimately use; the judge sees them with their URL.
+        web = [{k: v for k, v in r.items() if k not in ("query", "is_default", "source")}
+               for r in state.get("web_records") or []]
+        if web:
+            ref["web_records_per_100g"] = web
+        if state.get("web_search_log"):
+            ref["web_search_log"] = state["web_search_log"]
+        return ref
     meal = lookup_nutrition([task["food"]])
     ref = {"nutrition_record_per_100g": {k: v for k, v in meal["matched"][0].items() if k not in ("query", "aliases")}}
     if task["kind"] == "analysis":
