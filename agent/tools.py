@@ -329,6 +329,7 @@ WEB_CATEGORY_DEFAULTS = {
     "dairy": {"veg_score": 0.0, "serving_g": 150},
     "dish": {"veg_score": 0.3, "serving_g": 300},
     "snack": {"veg_score": 0.0, "serving_g": 50},
+    "condiment": {"veg_score": 0.0, "serving_g": 15},  # sauces, spreads, oils, dressings
     "sweet": {"veg_score": 0.0, "serving_g": 80},
     "drink": {"veg_score": 0.0, "serving_g": 250, "is_drink": True},
     "other": {"veg_score": 0.1, "serving_g": 150},
@@ -340,6 +341,8 @@ _NUTRITION_TEMPLATE_RE = re.compile(r"\{\{\s*nutritional\s*value(?:[^{}]|\{\{[^{
 _PER_100G_RE = re.compile(r"100[- ]?(?:g\b|gram)", re.IGNORECASE)
 _ENERGY_WORD_RE = re.compile(r"calori|kcal|kJ", re.IGNORECASE)
 _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
+_DRY_FORM_RE = re.compile(r"\b(uncooked|dry|dried|raw)\b", re.IGNORECASE)
+DRY_SERVING_G = 50  # dry weight of a ~150 g cooked side of a grain or legume
 
 
 def _web_client():
@@ -502,6 +505,16 @@ def validate_web_nutrition(extracted: dict, source_text: str) -> tuple[dict | No
     record.update(WEB_CATEGORY_DEFAULTS[category])
     record["category"] = category
     record["estimated_fields"] = estimated
+
+    # Which form of the food the values are for, kept only if the source really says it.
+    label = extracted.get("source_food")
+    source_food = label.strip() if isinstance(label, str) and label.strip().lower() in source_text.lower() else None
+    record["source_food"] = source_food
+    # Grains and legumes are often listed dry ("Quinoa, uncooked"): values per 100 g
+    # dry, while a served side is ~150 g cooked, i.e. ~50 g dry. Serving the dry
+    # values at 150 g would triple the meal's calories, so the serving is the dry weight.
+    if category in ("grain", "legume") and source_food and _DRY_FORM_RE.search(source_food):
+        record["serving_g"] = DRY_SERVING_G
     return record, ""
 
 

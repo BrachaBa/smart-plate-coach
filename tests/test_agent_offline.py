@@ -4,6 +4,11 @@ No API key and no network needed:  python -m pytest tests -q
 """
 
 import json
+import os
+
+# Offline means no LangSmith either, even when the developer's .env turns tracing on
+# (load_dotenv never overrides a variable that is already set).
+os.environ["LANGSMITH_TRACING"] = "false"
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -48,7 +53,8 @@ class FakeLLM:
             question = prompt.split("<question>")[1].split("</question>")[0].lower()
             text = json.dumps([f for f in ("sushi", "steak", "quinoa", "dragon fruit") if f in question])
         elif "web-nutrition reader" in prompt:
-            text = json.dumps({"found": True, "source_index": 0, "energy_kcal": None, "energy_kj": 1539,
+            text = json.dumps({"found": True, "source_index": 0, "source_food": "Quinoa, uncooked",
+                               "energy_kcal": None, "energy_kj": 1539,
                                "protein_g": 14.1, "carbs_g": 64.2, "fat_g": 6.1, "saturated_fat_g": 0.7,
                                "sugar_g": None, "category": "grain"})
         elif "suggestion reviewer" in prompt:
@@ -292,6 +298,8 @@ def test_question_about_a_food_missing_from_the_database_searches_the_web(monkey
     assert record["calories_per_100g"] == round(1539 / 4.184, 1)  # kJ -> kcal in code, not by the LLM
     assert record["estimated_fields"] == ["sugar_g"]  # not in the source: default, and flagged
     assert record["source_url"] == QUINOA_PAGE["url"]
+    assert record["source_food"] == "Quinoa, uncooked"
+    assert record["serving_g"] == tools.DRY_SERVING_G  # dry values: dry-weight serving, not 150 g
     assert QUINOA_PAGE["url"] in result["final_output"]["sources"]
     assert [e["node"] for e in result["usage_log"]] == ["scope_guard", "nutrition_retrieval", "web_search", "nutrition_qa"]
 
@@ -402,3 +410,14 @@ def test_unreadable_review_is_skipped_not_trusted(monkeypatch):
         if "suggestion reviewer" in prompt else original(self, prompt))
     out = nodes.suggestion_critic_node({"suggestions": [{"text": "You could add a salad", "projected_score": 70}]})
     assert out["critic_problems"] == [] and "unreadable" in out["critic_notes"]
+
+
+def test_web_reply_that_quotes_the_wiki_table_before_its_json_still_parses():
+    reply = (
+        "The source table {{nutritional value | name = Quinoa | kJ = 1539 }} gives these values:\n"
+        '```json\n{"found": true, "source_index": 0, "energy_kj": 1539, "protein_g": 14.1,'
+        ' "carbs_g": 64.2, "fat_g": 6.1, "category": "grain"}\n```'
+    )
+    parsed = nodes._find_json_object(reply, "found")
+    assert parsed["protein_g"] == 14.1
+    assert nodes._find_json_object("no json here {{x}}", "found") is None

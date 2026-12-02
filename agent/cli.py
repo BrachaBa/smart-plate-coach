@@ -129,7 +129,9 @@ def print_web_log(result: dict):
         if entry.get("found"):
             estimated = entry.get("estimated_fields") or []
             note = f"; {', '.join(estimated)} not given there, typical value used" if estimated else ""
-            print(f"[WEB] {entry['food']}: values read from {entry['url']} (via {entry['backend']}{note})")
+            label = f" for '{entry['source_food']}'" if entry.get("source_food") else ""
+            print(f"[WEB] {entry['food']}: values{label} read from {entry['url']} "
+                  f"(via {entry['backend']}{note}; serving {entry.get('serving_g')} g)")
         else:
             print(f"[WEB] {entry['food']}: no reliable values found ({entry.get('reason', 'no results')})")
 
