@@ -160,7 +160,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--models",
-        default=f"{DEFAULT_MODEL},google/gemma-4-26b-a4b-it:free,{PAID_MODEL},openai/gpt-4o-mini",
+        default=f"{DEFAULT_MODEL},baidu/ernie-5.5-flash-preview:free,{PAID_MODEL},openai/gpt-4o-mini",
     )
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--merge", action="store_true",
