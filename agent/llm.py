@@ -51,7 +51,7 @@ FREE_FALLBACKS = [
     m.strip()
     for m in os.getenv(
         "FREE_FALLBACK_MODELS",
-        "nvidia/nemotron-3.5-lightning:free,google/gemma-4-26b-a4b-it:free,google/gemma-4-31b-it:free",
+        "nvidia/nemotron-3.5-lightning:free,baidu/ernie-5.5-flash-preview:free,nvidia/nemotron-3-ultra-550b-a55b:free,google/gemma-4-31b-it:free",
     ).split(",")
     if m.strip()
 ]

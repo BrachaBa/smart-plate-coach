@@ -25,7 +25,7 @@ from agent.graph import (
 from agent.pricing import cost_breakdown
 from agent.tools import HISTORY_PATH
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 ERROR_LOG = Path("plate_coach_error.log")
 
 GOALS = {
@@ -41,8 +41,9 @@ Plate Coach -- meal nutrition analysis agent (LangGraph + OpenRouter).
 What it does: give it a photo of a meal and it identifies the dish, looks up its
 nutrition, computes a 0-100 Healthy Score, and suggests small improvements --
 each one re-scored by code, never guessed by the LLM. It answers nutrition
-questions about foods and "what if" questions about your meal. Anything else is
-politely refused.
+questions about foods and "what if" questions about your meal; a food that is
+not in its nutrition database is looked up on the web, and the source is shown.
+Anything else is politely refused.
 
 Commands:
   <image path>          Analyze a meal photo, e.g.  C:\\photos\\lunch.jpg
@@ -99,7 +100,9 @@ def print_status(session: Session):
     print(f"  OpenRouter key:   {key}")
     print(f"  LangSmith traces: {'ON, project ' + project if tracing else 'off (set LANGSMITH_API_KEY + LANGSMITH_TRACING=true)'}")
     print(f"  Session goal:     {session.goal.replace('_', ' ')}")
+    web = "Tavily, then Wikipedia" if os.getenv("TAVILY_API_KEY") else "Wikipedia (set TAVILY_API_KEY for Tavily)"
     print("  Extensions:       RAG nutrition database, Code-Exec scoring, HITL file writes")
+    print(f"  Web search:       {web} -- for foods not in the database")
 
 
 def print_cost(usage_log: list, title: str = "Cost of this task"):
@@ -118,6 +121,19 @@ def print_cost(usage_log: list, title: str = "Cost of this task"):
         f"   ${t['actual_cost_usd']:.6f}  (theoretical ${t['theoretical_cost_usd']:.6f})"
         f"   [{t['llm_calls']} LLM calls]"
     )
+
+
+def print_web_log(result: dict):
+    """One [WEB] line per food the web_search node looked up."""
+    for entry in result.get("web_search_log") or []:
+        if entry.get("found"):
+            estimated = entry.get("estimated_fields") or []
+            note = f"; {', '.join(estimated)} not given there, typical value used" if estimated else ""
+            label = f" for '{entry['source_food']}'" if entry.get("source_food") else ""
+            print(f"[WEB] {entry['food']}: values{label} read from {entry['url']} "
+                  f"(via {entry['backend']}{note}; serving {entry.get('serving_g')} g)")
+        else:
+            print(f"[WEB] {entry['food']}: no reliable values found ({entry.get('reason', 'no results')})")
 
 
 def print_analysis(result: dict):
@@ -292,6 +308,7 @@ def run_whatif(session: Session, graphs: dict, query: str):
             stream_events_state.update(event["result"])
     result = stream_events_state
     session.usage_log += result.get("usage_log", [])
+    print_web_log(result)
 
     if result.get("final_output", {}).get("refused"):
         print(f"\n{result['final_output']['message']}")
@@ -304,8 +321,12 @@ def run_whatif(session: Session, graphs: dict, query: str):
         print(f"  After:  score {d['after']['score']}, {d['after']['calories']} kcal")
         print(f"  Change: score {d['delta']['score']:+}, calories {d['delta']['calories']:+}, "
               f"protein {d['delta']['protein_g']:+} g, sugar {d['delta']['sugar_g']:+} g")
-        if d.get("used_default"):
-            print("  Note: the added food is not in the nutrition database; typical values were used.")
+        if d.get("web_source"):
+            print(f"  Note: the added food is not in the nutrition database; its values come from a web "
+                  f"search ({d['web_source']}) and are approximate.")
+        elif d.get("used_default"):
+            print("  Note: the added food is not in the nutrition database and no reliable values were "
+                  "found on the web; typical values were used.")
         session.log("agent", f"what-if: score {d['before']['score']} -> {d['after']['score']}")
     print_cost(result.get("usage_log", []))
 
@@ -321,12 +342,17 @@ def run_question(session: Session, graphs: dict, question: str):
         elif event.get("result"):
             result.update(event["result"])
     session.usage_log += result.get("usage_log", [])
+    print_web_log(result)
 
     out = result.get("final_output") or {}
     print(f"\n{out.get('message', '')}")
     if not out.get("refused") and out.get("disclaimer"):
-        if out.get("sources"):
-            print(f"\n(Sources: Plate Coach nutrition database -- {', '.join(out['sources'])})")
+        db = [s for s in out.get("sources", []) if not s.startswith("http")]
+        web = [s for s in out.get("sources", []) if s.startswith("http")]
+        if db:
+            print(f"\n(Sources: Plate Coach nutrition database -- {', '.join(db)})")
+        if web:
+            print(f"(Web sources: {', '.join(web)})")
         print(out["disclaimer"])
     session.log("agent", out.get("message", ""))
     print_cost(result.get("usage_log", []))

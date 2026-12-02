@@ -33,7 +33,13 @@ class PlateCoachState(TypedDict, total=False):
     nutrition_lookup: dict  # {"matched": [...], "unmatched": [...]}
     nutrition_profile: dict  # aggregated macro/veg profile, see agent.tools.aggregate_profile
     qualitative_profile: str  # LLM-phrased qualitative summary, e.g. "protein: good, sugar: high"
-    retrieved_foods: list  # records the nutrition_qa node grounded its answer in
+    retrieved_foods: list  # database foods the nutrition_qa node grounded its answer in
+    retrieved_records: list  # their database records (nutrition_retrieval)
+
+    # --- web search (foods missing from the database) ---
+    web_search_targets: list  # food names to look up on the web
+    web_records: list  # validated per-100 g records read from the web, with "source_url"
+    web_search_log: list  # [{"food", "backend", "found", "url"?, "reason"?}] for the CLI
 
     # --- scoring (Code-Exec) ---
     healthy_score: dict  # {"score": int, "breakdown": {...}}
@@ -54,6 +60,10 @@ class PlateCoachState(TypedDict, total=False):
     history_meals: list
     history_stats: dict
     history_skipped: list
+
+    # --- suggestion critic (LLM reviewer) ---
+    critic_problems: list  # [{"index": int, "problem": str}] for flagged suggestions
+    critic_notes: str | None
 
     # --- evaluator ---
     evaluator_ok: bool

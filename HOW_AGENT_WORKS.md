@@ -66,14 +66,16 @@ individual's body data, in line with the spec's ethical constraints (Part ד׳).
 `agent/graph.py` compiles five graphs from the same node module (`agent/nodes.py`):
 
 - **`build_analysis_graph()`** -- the photo flow: `vision_intake -> input_gate ->
-  nutrition_analysis -> scoring -> improvement_planner -> goal_adjuster -> evaluator ->
-  propose_save -> hitl_gate`. The input gate short-circuits to `END` on a low-confidence photo
-  ("please provide a clearer photo"); the evaluator can loop back to the planner once, passing
-  its notes along, before it accepts what it has.
-- **`build_question_graph()`** -- `scope_guard -> nutrition_qa`: a free-text nutrition
-  question, answered from the retrieved database records.
-- **`build_simulation_graph()`** -- `scope_guard -> simulation_handler`: a what-if question
-  against the last analyzed meal, without re-running vision/RAG/scoring.
+  nutrition_analysis -> scoring -> improvement_planner -> goal_adjuster -> suggestion_critic ->
+  evaluator -> propose_save -> hitl_gate`. The input gate short-circuits to `END` on a
+  low-confidence photo ("please provide a clearer photo"); the evaluator can loop back to the
+  planner once, passing its own and the LLM reviewer's notes along, before it accepts what it has.
+- **`build_question_graph()`** -- `scope_guard -> nutrition_retrieval -> [web_search ->]
+  nutrition_qa`: a free-text nutrition question, answered from the retrieved records; a food
+  the database lacks is looked up on the web first.
+- **`build_simulation_graph()`** -- `scope_guard -> simulation_handler -> [web_search ->]
+  simulation_compute`: a what-if question against the last analyzed meal, without re-running
+  vision/RAG/scoring; an added food the database lacks is looked up on the web first.
 - **`build_history_graph()`** -- runs vision+RAG+scoring over up to 20 photos (or the saved
   meals) and asks the LLM only for the trend *summary*, not the trend *numbers*.
 - **`build_export_graph()`** -- just the HITL gate, for exporting the conversation summary.
@@ -87,6 +89,32 @@ Then a short LLM call classifies the topic; the user's text is wrapped in tags a
 told to treat it as data. Anything that is not clearly `INSCOPE` is refused, so an odd model
 reply fails closed. A photo path does not go through it: submitting a photo is the task itself,
 and the input gate checks that the photo really shows a recognizable dish.
+
+### Web search: the LLM reads, the code checks
+
+When a question or a what-if names a food that is not in `nutrition_facts.json`,
+`web_search_node` searches for it (`tools.web_search`: Tavily if `TAVILY_API_KEY` is set,
+otherwise Wikipedia's API, whose food articles carry a per-100 g nutrition table). Results that
+contain prompt-injection text are dropped before any LLM sees them. The LLM is asked only to
+*copy* the per-100 g values off one result, plus a category (grain, vegetable, drink, ...).
+`tools.validate_web_nutrition` then accepts the values only if every one of them appears in that
+result's text, the macros add up to a possible food, and saturated fat and sugar do not exceed
+fat and carbs. kJ is converted to kcal in code, and the category maps to a fixed veg score and
+serving size. The source's own label for the values is kept when it really appears there, so a
+grain or legume listed dry ("Quinoa, uncooked") is served at its dry weight (50 g, about a 150 g
+cooked side) rather than 150 g of dry food, which would triple the calories. A missing saturated-fat or sugar figure is filled from the neutral default and
+flagged. The record keeps its `source_url`, which the CLI prints and the answer cites. A food
+that fails any step is reported as "not found" instead of being guessed.
+
+### The LLM reviewer: feedback on the previous nodes
+
+`suggestion_critic_node` gives a second LLM the meal's code-computed profile, the current score
+and each suggestion with its projected score, and asks it to flag suggestions that do not fit the
+meal or the goal, or whose wording claims an effect the numbers contradict (a "healthier" swap
+whose projected score is lower, "more protein" from a lower-protein food). The evaluator turns
+its findings into retry notes for the planner; if a flagged suggestion survives the one retry,
+it is dropped as long as two suggestions remain. A review that cannot be parsed is skipped, so
+the reviewer can only remove output, never invent it.
 
 ### Why HITL uses LangGraph's `interrupt()`, not a bare `input()`
 
@@ -122,11 +150,11 @@ is considered final, with one bounded retry back to the planner rather than an o
 - `agent/vision_model.py` — runs the Part א׳ classifier, exported to ONNX (`agent/models/food_classifier.onnx`)
   with `onnxruntime`, and reproduces EfficientNet-B0's preprocessing in NumPy, so the agent
   needs no torch at runtime (predictions match the PyTorch checkpoint to ~1e-7).
-- `agent/tools.py` — RAG lookup, profile aggregation, and the two Code-Exec functions
-  (`compute_healthy_score`, `compute_delta`).
-- `agent/nodes.py` — all 10 graph nodes plus the scope guard and the JSON-parsing helpers
+- `agent/tools.py` — RAG lookup, profile aggregation, the web search and its validation, and
+  the two Code-Exec functions (`compute_healthy_score`, `compute_delta`).
+- `agent/nodes.py` — all graph nodes plus the scope guard and the JSON-parsing helpers
   that tolerate real-world LLM output quirks.
-- `agent/graph.py` — the three compiled LangGraph workflows and their conditional edges.
+- `agent/graph.py` — the five compiled LangGraph workflows and their conditional edges.
 - `agent/guardrails.py` — prescriptive-language rewriting and the disclaimer.
 - `agent/llm.py` — the OpenRouter `ChatOpenAI` client, including a `truststore`-based HTTP
   client so the agent works on networks with a TLS-intercepting proxy (see `RUNNING_AGENT.md`

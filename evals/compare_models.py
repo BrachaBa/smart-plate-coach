@@ -33,7 +33,10 @@ EXPECTED_SHAPE = {
     ),
     "question": (
         "Answer the user's nutrition question: \"{query}\". Expected output: a direct 2-5 "
-        "sentence answer grounded in the reference records."
+        "sentence answer grounded in the reference records. A food missing from the database "
+        "may be answered from web records (given with their source URL); the answer should "
+        "then say the figure comes from the web. A food the web search did not find should "
+        "be reported as not found, not guessed."
     ),
     "whatif": (
         "What-if simulation on a meal of {food}. User asked: \"{query}\". Expected output, by "
@@ -157,7 +160,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--models",
-        default=f"{DEFAULT_MODEL},google/gemma-4-26b-a4b-it:free,{PAID_MODEL},openai/gpt-4o-mini",
+        default=f"{DEFAULT_MODEL},{PAID_MODEL},openai/gpt-4o-mini",
     )
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--merge", action="store_true",
