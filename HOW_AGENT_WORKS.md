@@ -100,7 +100,9 @@ contain prompt-injection text are dropped before any LLM sees them. The LLM is a
 `tools.validate_web_nutrition` then accepts the values only if every one of them appears in that
 result's text, the macros add up to a possible food, and saturated fat and sugar do not exceed
 fat and carbs. kJ is converted to kcal in code, and the category maps to a fixed veg score and
-serving size. A missing saturated-fat or sugar figure is filled from the neutral default and
+serving size. The source's own label for the values is kept when it really appears there, so a
+grain or legume listed dry ("Quinoa, uncooked") is served at its dry weight (50 g, about a 150 g
+cooked side) rather than 150 g of dry food, which would triple the calories. A missing saturated-fat or sugar figure is filled from the neutral default and
 flagged. The record keeps its `source_url`, which the CLI prints and the answer cites. A food
 that fails any step is reported as "not found" instead of being guessed.
 

@@ -1,4 +1,4 @@
 ﻿model,runs,success_rate_pct,avg_latency_s,avg_relevance,avg_factual_accuracy,avg_completeness,avg_format,avg_data_reliability,avg_overall,total_cost_usd,total_theoretical_cost_usd,judge_model
 nvidia/nemotron-3.5-lightning:free,7,100.0,118.02,4.86,4.43,4.14,4.43,4.14,4.4,0.000000,0.015574,anthropic/claude-sonnet-5.5
-anthropic/claude-haiku-5.5,7,100.0,9.54,5.0,4.71,4.29,4.29,4.71,4.6,0.005949,0.005949,anthropic/claude-sonnet-5.5
-openai/gpt-4o-mini,7,100.0,8.08,4.71,3.71,3.43,3.71,4.29,3.97,0.002714,0.002714,anthropic/claude-sonnet-5.5
+anthropic/claude-haiku-5.5,7,100.0,8.78,5.0,4.57,4.0,4.14,4.29,4.4,0.005030,0.005030,anthropic/claude-sonnet-5.5
+openai/gpt-4o-mini,7,100.0,9.77,4.71,3.71,3.43,3.57,4.14,3.91,0.002766,0.002766,anthropic/claude-sonnet-5.5

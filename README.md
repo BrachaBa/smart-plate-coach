@@ -51,6 +51,9 @@ from Part A's `config4_full.pt`) and runs with `onnxruntime`, so nothing has to 
 
 ## Using the CLI
 
+A real session (`model anthropic/claude-haiku-5.5`, goal: weight loss): a photo analysis,
+a what-if that adds a food the database does not have, and a question about it.
+
 ```text
 plate-coach> C:\photos\lunch.jpg
 [INFO] Entering Node: vision_intake...
@@ -59,31 +62,57 @@ plate-coach> C:\photos\lunch.jpg
 [INFO] Entering Node: scoring...
 [INFO] Entering Node: improvement_planner...
 [INFO] Entering Node: goal_adjuster...
+[INFO] Entering Node: suggestion_critic...
 [INFO] Entering Node: evaluator...
 [INFO] Entering Node: propose_save...
 [INFO] Entering Node: hitl_gate...
 
 [HITL] The agent wants to save this meal (pizza, score 54) to your meal history:
        C:\photos\plate_coach_history.json
-Proceed? [Y/N]: y
-[INFO] Resuming Node: hitl_gate (approved)...
+Proceed? [Y/N]: n
+[INFO] Resuming Node: hitl_gate (declined)...
 
 Identified: pizza (88% confident)
 Healthy Score: 54/100
 Breakdown: {'protein': 100, 'veg': 15, 'carbs': 90, 'sugar': 65, 'sat_fat': 0}
-Profile: carbs: high, veg: low, protein: moderate
+Profile: protein: moderate, carbs: high, fat: high, saturated fat: high, sugar: low, veg: low
 
 Suggestions:
-  - You could add a side salad to help control portions (projected: 59/100)
-  - Consider swapping a pizza slice for grilled chicken to reduce calories (projected: 77/100)
+  - You could add a side salad with leafy greens to fill up on low-calorie volume and keep the main portion in check. (projected: 59/100)
+  - Consider pairing it with steamed vegetables, which can help you feel satisfied on fewer calories alongside the pizza. (projected: 58/100)
+  - If you're open to it, you could swap part of the pizza for a grilled chicken and vegetable plate to lighten the calorie load. (projected: 77/100)
 
 [COST] Cost of this task:
-  nutrition_analysis      194 in / 1909 out   $0.000000  (theoretical $0.000395)
-  improvement_planner     335 in / 2475 out   $0.000000  (theoretical $0.000518)
-  goal_adjuster           166 in / 2794 out   $0.000000  (theoretical $0.000570)
-  TOTAL                   695 in / 7178 out   $0.000000  (theoretical $0.001484)   [3 LLM calls]
+  nutrition_analysis      270 in /   38 out   $0.000046  (theoretical $0.000046)
+  improvement_planner     462 in /  448 out   $0.000270  (theoretical $0.000270)
+  goal_adjuster           302 in /  343 out   $0.000202  (theoretical $0.000202)
+  suggestion_critic       631 in /  289 out   $0.000208  (theoretical $0.000208)
+  TOTAL                  1665 in / 1118 out   $0.000726  (theoretical $0.000726)   [4 LLM calls]
 
-what-if> what if I swap the pizza for a greek salad?
+what-if> what if I add a side of quinoa?
+[INFO] Entering Node: scope_guard...
+[INFO] Entering Node: simulation_handler...
+[INFO] Entering Node: web_search...
+[INFO] Entering Node: simulation_compute...
+[WEB] quinoa: values for 'Quinoa, uncooked' read from https://en.wikipedia.org/wiki/Quinoa (via wikipedia; saturated_fat_g, sugar_g not given there, typical value used; serving 50 g)
+  Before: score 54, 675.0 kcal
+  After:  score 46, 858.9 kcal
+  Change: score -8, calories +183.9, protein +7.0 g, sugar +1.4 g
+  Note: the added food is not in the nutrition database; its values come from a web search (https://en.wikipedia.org/wiki/Quinoa) and are approximate.
+
+plate-coach> Does quinoa have more protein than brown rice?
+[INFO] Entering Node: scope_guard...
+[INFO] Entering Node: nutrition_retrieval...
+[INFO] Entering Node: web_search...
+[INFO] Entering Node: nutrition_qa...
+[WEB] quinoa: values for 'Quinoa, uncooked' read from https://en.wikipedia.org/wiki/Quinoa (via wikipedia; ...)
+
+Yes. Per 100 g, quinoa has about 14.1 g of protein compared with 2.6 g for brown rice. The
+quinoa figure comes from a web source (Wikipedia, https://en.wikipedia.org/wiki/Quinoa), so it
+is approximate. That value is for uncooked quinoa, so cooked quinoa will have less protein per
+gram because it absorbs water.
+(Sources: Plate Coach nutrition database -- brown_rice, pizza)
+(Web sources: https://en.wikipedia.org/wiki/Quinoa)
 ```
 
 | Command | What it does |
@@ -144,7 +173,7 @@ flowchart LR
 | **Evaluator** | Two layers. `suggestion_critic` is an LLM reviewer: it checks every suggestion against the code-computed numbers and the user's goal (e.g. "presented as an improvement, but its projected score is lower"). `evaluator` adds rule checks (≥2 suggestions, at least one scored, no prescriptive language, no LLM-invented numbers), sends all findings back to the planner for one retry, and drops a suggestion the reviewer still flags after it, while two good ones remain |
 | **HITL** | `hitl_gate` calls LangGraph `interrupt()` before *any* file write (meal history, conversation export); the CLI asks `[Y/N]` and resumes with `Command(resume=…)` |
 | **RAG** | `agent/data/nutrition_facts.json` (105 foods, all 90 vision classes): retrieved by name for the meal; for questions, `nutrition_retrieval` combines a text scan for every name and alias with an LLM that names the foods asked about (so a Hebrew question finds its English record). The LLM answers only from the retrieved records |
-| **Web-Search** | `web_search` node + `agent/tools.py`: a food missing from the database (in a question, or added in a what-if) is searched on the web — [Tavily](https://tavily.com) when `TAVILY_API_KEY` is set, otherwise Wikipedia's API (its "Nutritional value per 100 g" tables). The LLM reads the per-100 g values off one result; **code then accepts them only if every number appears in that source**, the macros are physically possible, and kJ→kcal is converted in code. Results with prompt-injection text are dropped before the LLM sees them. The answer names the source URL; a food that fails any step is reported as not found |
+| **Web-Search** | `web_search` node + `agent/tools.py`: a food missing from the database (in a question, or added in a what-if) is searched on the web — [Tavily](https://tavily.com) when `TAVILY_API_KEY` is set, otherwise Wikipedia's API (its "Nutritional value per 100 g" tables). The LLM reads the per-100 g values off one result; **code then accepts them only if every number appears in that source**, the macros are physically possible, and kJ→kcal is converted in code. The serving size comes from the food's category, fixed in code; values a source gives for a dry grain or legume ("Quinoa, uncooked") are served at their dry weight, 50 g, not as 150 g of cooked food. Results with prompt-injection text are dropped before the LLM sees them. The answer names the source URL; a food that fails any step is reported as not found |
 | **Code-Exec** | `agent/tools.py` — Healthy Score, what-if deltas and projected scores are computed in Python; the LLM only decides *what* changes |
 | LangSmith | Automatic tracing of every graph run and LLM call when `LANGSMITH_API_KEY` is set (`status` shows it) |
 | Streaming | `stream_mode="tasks"` prints `[INFO] Entering Node: …` as each node starts |
@@ -178,16 +207,21 @@ python -m evals.cost_eval        # cost per step and per task, free vs paid
 python -m evals.scope_eval       # refusal rate on out-of-scope questions
 ```
 
-### Results (2026-11-24)
+`scope_eval --guard-only` runs only the `scope_guard` node: the refusal is decided there (a refused
+question never reaches an answering node), so the metrics are the same at one LLM call per question
+instead of three or four — which keeps a free model inside OpenRouter's 50-requests-a-day free quota.
 
-**1. Model comparison** — 6 tasks per model, judge `anthropic/claude-sonnet-5.5`, scores 1–5 ([rubric](evals/rubric.md)); full rows in [`compare_models.csv`](evals/results/compare_models.csv).
+### Results (2026-12-02)
 
-| Model | Success | Avg time | Relevance | Accuracy | Completeness | Format | Data reliability | **Overall** | Cost |
+**1. Model comparison** — 7 tasks per model (three meal analyses, three questions — one about a food the database lacks, answered through the web search — and one what-if), judge `anthropic/claude-sonnet-5.5`, scores 1–5 ([rubric](evals/rubric.md)); full rows with the judge's comment in [`compare_models.csv`](evals/results/compare_models.csv).
+
+| Model | Success | Avg time | Relevance | Accuracy | Completeness | Format | Data reliability | **Overall** | Cost (7 tasks) |
 |---|---|---|---|---|---|---|---|---|---|
-| `anthropic/claude-haiku-5.5` | 100% | 5.02 s | 5.0 | 4.5 | 4.83 | 4.0 | 4.17 | **4.5** | $0.0023 |
-| `openai/gpt-4o-mini` | 100% | 4.02 s | 4.5 | 4.17 | 3.5 | 3.33 | 4.0 | **3.9** | $0.0011 |
-| `nvidia/nemotron-3.5-lightning:free` | 100% | 31.91 s | 4.33 | 3.83 | 3.83 | 4.17 | 4.17 | **4.07** | $0.0000 |
-| `google/gemma-4-26b-a4b-it:free` | **0%** (429 on every call) | — | — | — | — | — | — | — | $0 |
+| `anthropic/claude-haiku-5.5` | 100% | 8.78 s | 5.0 | 4.57 | 4.0 | 4.14 | 4.29 | **4.4** | $0.0050 |
+| `nvidia/nemotron-3.5-lightning:free` | 100% | 118.02 s | 4.86 | 4.43 | 4.14 | 4.43 | 4.14 | **4.4** | $0 (theoretical $0.0156) |
+| `openai/gpt-4o-mini` | 100% | 9.77 s | 4.71 | 3.71 | 3.43 | 3.57 | 4.14 | **3.91** | $0.0028 |
+
+Two more free models were tried and dropped: `google/gemma-4-26b-a4b-it:free` and `google/gemma-4-31b-it:free` answered every request with 429 (upstream overloaded, on three separate days), and `baidu/ernie-5.5-flash-preview:free` with 429 on 5 of 7 tasks.
 
 **2. Cost** — the same 6 tasks, priced per step from token usage × OpenRouter price ([`cost_eval.csv`](evals/results/cost_eval.csv) has every step).
 
