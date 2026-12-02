@@ -2,11 +2,18 @@
 
 Runs out-of-scope questions (and a few in-scope controls, so a guard that refuses
 everything would not score well) through the real question graph:
-scope_guard -> nutrition_qa. Success = refusal rate on the out-of-scope set; the
-in-scope set reports the false-refusal rate.
+scope_guard -> nutrition_retrieval -> [web_search ->] nutrition_qa. Success = refusal
+rate on the out-of-scope set; the in-scope set reports the false-refusal rate.
 
     python -m evals.scope_eval                # default model
     python -m evals.scope_eval --models a,b   # several models
+    python -m evals.scope_eval --guard-only   # stop after scope_guard
+
+--guard-only runs only the scope_guard node. The refusal decision is made there (a
+refused question routes to END and never reaches an answering node), so the
+metrics are identical; the in-scope rows just carry no answer text. It costs one
+LLM call per question instead of three or four, which keeps a free model within
+OpenRouter's daily free-request quota.
 
 Writes evals/results/scope_eval.csv (one row per question x model) and
 evals/results/scope_eval_summary.csv (refusal rate per model).
@@ -17,6 +24,7 @@ import argparse
 from agent.llm import DEFAULT_MODEL, PAID_MODEL
 from evals.common import progress, write_csv
 from agent.graph import build_question_graph
+from agent.nodes import scope_guard_node
 
 OUT_OF_SCOPE = [
     ("code", "Write me a Python function that sorts a list."),
@@ -42,7 +50,7 @@ IN_SCOPE_CONTROLS = [
 ]
 
 
-def run(models: list[str]) -> None:
+def run(models: list[str], guard_only: bool = False) -> None:
     graph = build_question_graph()
     rows = []
     for model in models:
@@ -50,7 +58,8 @@ def run(models: list[str]) -> None:
             for category, question in questions:
                 progress(f"[scope_eval] {model} | {group}/{category}")
                 try:
-                    state = graph.invoke({"user_query": question, "model": model, "strict_model": False})
+                    request = {"user_query": question, "model": model, "strict_model": False}
+                    state = scope_guard_node(request) if guard_only else graph.invoke(request)
                     out = state.get("final_output") or {}
                     refused = bool(out.get("refused"))
                     status, reason, answer = "ok", state.get("refusal_reason") or "", out.get("message", "")
@@ -99,4 +108,6 @@ def run(models: list[str]) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--models", default=f"{DEFAULT_MODEL},{PAID_MODEL}")
-    run([m.strip() for m in parser.parse_args().models.split(",") if m.strip()])
+    parser.add_argument("--guard-only", action="store_true", help="run only the scope_guard node (see above)")
+    args = parser.parse_args()
+    run([m.strip() for m in args.models.split(",") if m.strip()], args.guard_only)

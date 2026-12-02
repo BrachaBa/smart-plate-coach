@@ -160,7 +160,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--models",
-        default=f"{DEFAULT_MODEL},nvidia/nemotron-3-ultra-550b-a55b:free,{PAID_MODEL},openai/gpt-4o-mini",
+        default=f"{DEFAULT_MODEL},{PAID_MODEL},openai/gpt-4o-mini",
     )
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--merge", action="store_true",
