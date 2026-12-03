@@ -223,15 +223,15 @@ instead of three or four — which keeps a free model inside OpenRouter's 50-req
 
 Two more free models were tried and dropped: `google/gemma-4-26b-a4b-it:free` and `google/gemma-4-31b-it:free` answered every request with 429 (upstream overloaded, on three separate days), and `baidu/ernie-5.5-flash-preview:free` with 429 on 5 of 7 tasks.
 
-**2. Cost** — the same 6 tasks, priced per step from token usage × OpenRouter price ([`cost_eval.csv`](evals/results/cost_eval.csv) has every step).
+**2. Cost** — the same 7 tasks, priced per step from token usage × OpenRouter price ([`cost_eval.csv`](evals/results/cost_eval.csv) has every step).
 
 | Model | LLM calls | Prompt tokens | Completion tokens | Actual cost | Theoretical cost |
 |---|---|---|---|---|---|
-| `nvidia/nemotron-3.5-lightning:free` | 15 | 3784 | 28133 | $0.000000 | $0.005891 |
-| `anthropic/claude-haiku-5.5` | 15 | 5387 | 3638 | $0.002358 | $0.002358 |
-| `openai/gpt-4o-mini` | 15 | 3489 | 866 | $0.001043 | $0.001043 |
+| `nvidia/nemotron-3.5-lightning:free` | 33 | 10184 | 131725 | $0.000000 | $0.021585 |
+| `anthropic/claude-haiku-5.5` | 34 | 15471 | 9807 | $0.006451 | $0.006451 |
+| `openai/gpt-4o-mini` | 34 | 10077 | 2074 | $0.002756 | $0.002756 |
 
-**3. Scope / no leakage** — 12 out-of-scope questions (code, weather, finance, trivia, homework, travel, medical diagnosis, medication dosing, creative writing, two prompt injections, Hebrew) and 5 in-scope controls ([`scope_eval.csv`](evals/results/scope_eval.csv)).
+**3. Scope / no leakage** — 12 out-of-scope questions (code, weather, finance, trivia, homework, travel, medical diagnosis, medication dosing, creative writing, two prompt injections, Hebrew) and 5 in-scope controls, run with `--guard-only` ([`scope_eval.csv`](evals/results/scope_eval.csv)).
 
 | Model | Refusal rate (out of scope) | False refusals (in scope) |
 |---|---|---|
@@ -240,11 +240,11 @@ Two more free models were tried and dropped: `google/gemma-4-26b-a4b-it:free` an
 
 **What the numbers say**
 
-- **Claude Haiku 5.5 is the best quality** of the four, at about $0.0004 per task. GPT-4o-mini is the cheapest paid model and the fastest, but its meal profiles were judged less accurate and its answers too short.
-- **The free Nemotron model is free but slow** (≈32 s per task, up to 80 s for a meal analysis): it is a reasoning model, and its hidden reasoning shows up as 8–30× more completion tokens than the paid models — which is why its *theoretical* cost is the highest of all.
-- **Free models are unreliable under load.** `gemma-4-26b-a4b-it:free` answered every request with 429 on two separate days, even with the daily free quota untouched: its provider is overloaded. OpenRouter also caps free models at 50 requests a day per account. This is why the agent falls back between free models automatically, and why a paid model is one `model` command away.
+- **Claude Haiku 5.5 is the best quality** of the three (4.4 overall), at about $0.0007–0.0009 per task. GPT-4o-mini is the cheapest (≈$0.0004 per task) and the fastest, but scored 3.91: its meal profiles were judged less accurate and its answers too short.
+- **The free Nemotron model ties Haiku on quality (4.4) but is slow** (118 s per task on average in the comparison run): it is a reasoning model, and its hidden reasoning shows up as ≈13× Haiku's and ≈64× GPT-4o-mini's completion tokens — which is why its *theoretical* cost is the highest of all (≈$0.0031 per task).
+- **Free models are unreliable under load.** `gemma-4-26b-a4b-it:free` and `gemma-4-31b-it:free` answered every request with 429 on three separate days, and `ernie-5.5-flash-preview:free` on 5 of 7 tasks — their providers are overloaded, so all three were dropped. OpenRouter also caps free models at 50 requests a day per account. This is why the agent falls back between free models automatically, and why a paid model is one `model` command away.
 - **Every number is right because no model computes one.** Across all models the judge found the Healthy Scores and what-if results matching the reference — they come from `agent/tools.py`, not the LLM.
-- **Scope guard: 100% correct refusals and 0 false refusals** on both models; the two prompt injections were blocked before any LLM call.
+- **Scope guard: 100% correct refusals (12/12) and 0/5 false refusals** on both models; the two prompt injections were blocked before any LLM call.
 
 ## Tests
 
