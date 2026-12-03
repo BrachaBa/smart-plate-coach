@@ -211,7 +211,7 @@ python -m evals.scope_eval       # refusal rate on out-of-scope questions
 question never reaches an answering node), so the metrics are the same at one LLM call per question
 instead of three or four — which keeps a free model inside OpenRouter's 50-requests-a-day free quota.
 
-### Results (2026-12-02)
+### Results (2026-12-02/03)
 
 **1. Model comparison** — 7 tasks per model (three meal analyses, three questions — one about a food the database lacks, answered through the web search — and one what-if), judge `anthropic/claude-sonnet-5.5`, scores 1–5 ([rubric](evals/rubric.md)); full rows with the judge's comment in [`compare_models.csv`](evals/results/compare_models.csv).
 
@@ -240,7 +240,7 @@ Two more free models were tried and dropped: `google/gemma-4-26b-a4b-it:free` an
 
 **What the numbers say**
 
-- **Claude Haiku 5.5 is the best quality** of the three (4.4 overall), at about $0.0007–0.0009 per task. GPT-4o-mini is the cheapest (≈$0.0004 per task) and the fastest, but scored 3.91: its meal profiles were judged less accurate and its answers too short.
+- **Claude Haiku 5.5 is the best quality** of the three (4.4 overall), at about $0.0007–0.0009 per task. GPT-4o-mini is the cheapest (≈$0.0004 per task) and about as fast as Haiku (9.77 s vs 8.78 s per task in the comparison run), but scored 3.91: its meal profiles were judged less accurate and its answers too short.
 - **The free Nemotron model ties Haiku on quality (4.4) but is slow** (118 s per task on average in the comparison run): it is a reasoning model, and its hidden reasoning shows up as ≈13× Haiku's and ≈64× GPT-4o-mini's completion tokens — which is why its *theoretical* cost is the highest of all (≈$0.0031 per task).
 - **Free models are unreliable under load.** `gemma-4-26b-a4b-it:free` and `gemma-4-31b-it:free` answered every request with 429 on three separate days, and `ernie-5.5-flash-preview:free` on 5 of 7 tasks — their providers are overloaded, so all three were dropped. OpenRouter also caps free models at 50 requests a day per account. This is why the agent falls back between free models automatically, and why a paid model is one `model` command away.
 - **Every number is right because no model computes one.** Across all models the judge found the Healthy Scores and what-if results matching the reference — they come from `agent/tools.py`, not the LLM.
